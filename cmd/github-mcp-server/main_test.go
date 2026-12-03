@@ -6,7 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/github/github-mcp-server/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/github"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/scopes"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/viper"
@@ -56,36 +59,70 @@ func TestAuthorizationServerConfigurationIsHTTPOnly(t *testing.T) {
 	assert.Equal(t, "https://oauth-proxy.example.com", viper.GetString("authorization-server"))
 }
 
-func TestWriteToolDocScopeSemantics(t *testing.T) {
-	tests := []struct {
-		name string
-		tool inventory.ServerTool
-		want string
-	}{
-		{
-			name: "legacy multi-scope tools use any-of",
-			tool: inventory.ServerTool{
-				Tool:           mcp.Tool{Name: "legacy", Annotations: &mcp.ToolAnnotations{Title: "Legacy"}},
-				RequiredScopes: []string{"repo", "read:org"},
-			},
-			want: "**Required OAuth Scopes (any of)**",
-		},
-		{
-			name: "conjunctive scope groups use all-required",
-			tool: inventory.ServerTool{
-				Tool:                mcp.Tool{Name: "conjunctive", Annotations: &mcp.ToolAnnotations{Title: "Conjunctive"}},
-				RequiredScopes:      []string{"delete_repo", "repo"},
-				RequiredScopeGroups: [][]string{{"delete_repo"}, {"repo"}},
-			},
-			want: "**Required OAuth Scopes (all required)**",
-		},
+func TestWriteToolDocScopes(t *testing.T) {
+	tool := inventory.ServerTool{
+		Tool:        mcp.Tool{Name: "delete", Annotations: &mcp.ToolAnnotations{Title: "Delete"}},
+		ScopeAccess: scopes.RequireAll(scopes.DeleteRepo, scopes.Repo),
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var buf strings.Builder
-			writeToolDoc(&buf, tt.tool)
-			assert.Contains(t, buf.String(), tt.want)
+	var buf strings.Builder
+	writeToolDoc(&buf, tool)
+	assert.Contains(t, buf.String(), "**OAuth Challenge Scopes**: `delete_repo`, `repo`")
+}
+
+func TestDependabotUpdateListScopes(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		inv, err := github.NewInventory(translations.NullTranslationHelper).
+			WithToolsets([]string{"dependabot"}).WithReadOnly(readOnly).Build()
+		require.NoError(t, err)
+		output := collectToolScopes(inv, readOnly)
+		if readOnly {
+			assert.NotContains(t, output.ScopesByTool, "update_dependabot_alert")
+			continue
+		}
+		assert.Equal(t, []string{"security_events"}, output.ScopesByTool["update_dependabot_alert"])
+		assert.Contains(t, output.ToolsByScope["security_events"], "update_dependabot_alert")
+		assert.Contains(t, output.Tools, ToolScopeInfo{
+			Name: "update_dependabot_alert", Toolset: "dependabot",
+			ReadOnly: false, ChallengeScopes: []string{"security_events"},
+		})
+	}
+}
+
+func TestCodeScanningUpdateListScopes(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		inv, err := github.NewInventory(translations.NullTranslationHelper).
+			WithToolsets([]string{"code_security"}).WithReadOnly(readOnly).Build()
+		require.NoError(t, err)
+		output := collectToolScopes(inv, readOnly)
+		if readOnly {
+			assert.NotContains(t, output.ScopesByTool, "update_code_scanning_alert")
+			continue
+		}
+		assert.Equal(t, []string{"security_events"}, output.ScopesByTool["update_code_scanning_alert"])
+		assert.Contains(t, output.ToolsByScope["security_events"], "update_code_scanning_alert")
+		assert.Contains(t, output.Tools, ToolScopeInfo{
+			Name: "update_code_scanning_alert", Toolset: "code_security",
+			ReadOnly: false, ChallengeScopes: []string{"security_events"},
+		})
+	}
+}
+
+func TestSecretScanningUpdateListScopes(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		inv, err := github.NewInventory(translations.NullTranslationHelper).
+			WithToolsets([]string{"secret_protection"}).WithReadOnly(readOnly).Build()
+		require.NoError(t, err)
+		output := collectToolScopes(inv, readOnly)
+		if readOnly {
+			assert.NotContains(t, output.ScopesByTool, "update_secret_scanning_alert")
+			continue
+		}
+		assert.Equal(t, []string{"security_events"}, output.ScopesByTool["update_secret_scanning_alert"])
+		assert.Contains(t, output.ToolsByScope["security_events"], "update_secret_scanning_alert")
+		assert.Contains(t, output.Tools, ToolScopeInfo{
+			Name: "update_secret_scanning_alert", Toolset: "secret_protection",
+			ReadOnly: false, ChallengeScopes: []string{"security_events"},
 		})
 	}
 }

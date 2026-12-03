@@ -5,12 +5,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/go-github/v89/github"
+	"github.com/google/go-github/v92/github"
 	"github.com/shurcooL/githubv4"
 
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/translations"
-	"github.com/github/github-mcp-server/pkg/utils"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 )
 
 type GetClientFn func(context.Context) (*github.Client, error)
@@ -72,6 +72,11 @@ var (
 		ID:          "orgs",
 		Description: "GitHub Organization related tools",
 		Icon:        "organization",
+	}
+	ToolsetMetadataGovernance = inventory.ToolsetMetadata{
+		ID:          "governance",
+		Description: "Repository governance tools for managing rulesets and custom properties at the repository, organization, and enterprise levels",
+		Icon:        "law",
 	}
 	ToolsetMetadataActions = inventory.ToolsetMetadata{
 		ID:          "actions",
@@ -143,6 +148,13 @@ var (
 		Icon:        "copilot",
 	}
 
+	// ToolsetMetadataCopilotAutomations is a non-default toolset for the opt-in Copilot Automations tools.
+	ToolsetMetadataCopilotAutomations = inventory.ToolsetMetadata{
+		ID:          "copilot_automations",
+		Description: "Manage Copilot Automations, their revisions, and the tools and triggers they can use",
+		Icon:        "workflow",
+	}
+
 	// ToolsetMetadataCopilotIssueIntents is a non-default toolset that gates the
 	// opt-in intent-aware Copilot issue assignment tool. Kept out of the default
 	// configuration so its inputs (rationale, confidence, is_suggestion) do not
@@ -159,9 +171,9 @@ var (
 	FeatureFlagPullRequestsGranular = "pull_requests_granular"
 )
 
-// HeaderAllowedFeatureFlags returns the feature flags that clients may enable via
-// the X-MCP-Features header. It delegates to AllowedFeatureFlags as the single
-// source of truth.
+// HeaderAllowedFeatureFlags returns the feature flags that clients may enable
+// through the X-MCP-Features header or features URL query parameter. It
+// delegates to AllowedFeatureFlags as the single source of truth.
 func HeaderAllowedFeatureFlags() []string {
 	return slices.Clone(AllowedFeatureFlags)
 }
@@ -253,9 +265,12 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		ListIssueFields(t),
 		IssueWrite(t),
 		AddIssueComment(t),
+		UpdateIssueComment(t),
 		SubIssueWrite(t),
 		IssueDependencyRead(t),
 		IssueDependencyWrite(t),
+		IssueArtifactRead(t),
+		IssueArtifactWrite(t),
 		FindDuplicate(t),
 
 		// User tools
@@ -263,6 +278,12 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 
 		// Organization tools
 		SearchOrgs(t),
+
+		// Governance tools
+		RepositoryRulesetRead(t),
+		CreateRepositoryRuleset(t),
+		CustomPropertiesRead(t),
+		CustomPropertiesWrite(t),
 
 		// Pull request tools
 		PullRequestRead(t),
@@ -272,31 +293,48 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		UpdatePullRequestBranch(t),
 		CreatePullRequest(t),
 		UpdatePullRequest(t),
-		PullRequestReviewWrite(t),
+		PullRequestArtifactRead(t),
+		PullRequestArtifactWrite(t),
+		PullRequestReviewWrite(t, opts...),
 		AddCommentToPendingReview(t),
 		AddReplyToPullRequestComment(t),
 
 		// Copilot tools
 		AssignCopilotToIssue(t),
 		RequestCopilotReview(t),
+		ListAutomations(t),
+		GetAutomation(t),
+		ListAutomationRevisions(t),
+		GetAutomationRevision(t),
+		ListAvailableAutomationTools(t),
+		ListAvailableAutomationTriggers(t),
+		GetAutomationsConfigurationForRepository(t),
+		CreateAutomation(t),
+		UpdateAutomation(t),
+		DeleteAutomation(t),
+		RunAutomation(t),
 
 		// Copilot issue intents (non-default, opt-in)
 		AssignCopilotToIssueWithIntent(t),
 
 		// Code quality tools
 		GetCodeQualityFinding(t),
+		ListCodeQualityFindings(t),
 
 		// Code security tools
 		GetCodeScanningAlert(t),
 		ListCodeScanningAlerts(t),
+		UpdateCodeScanningAlert(t),
 
 		// Secret protection tools
 		GetSecretScanningAlert(t),
 		ListSecretScanningAlerts(t),
+		UpdateSecretScanningAlert(t),
 
 		// Dependabot tools
 		GetDependabotAlert(t),
 		ListDependabotAlerts(t),
+		UpdateDependabotAlert(t),
 
 		// Notification tools
 		ListNotifications(t),
@@ -359,21 +397,31 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		GranularReprioritizeSubIssue(t),
 		GranularSetIssueFields(t),
 		GranularAddIssueReaction(t),
+		GranularRemoveIssueReaction(t),
 		GranularAddIssueCommentReaction(t),
+		GranularRemoveIssueCommentReaction(t),
+		GranularHideIssueComment(t),
+		GranularUnhideIssueComment(t),
 
 		// Granular pull request tools (feature-flagged, replace consolidated update_pull_request/pull_request_review_write)
 		GranularUpdatePullRequestTitle(t),
 		GranularUpdatePullRequestBody(t),
 		GranularUpdatePullRequestState(t),
 		GranularUpdatePullRequestDraftState(t),
+		EnablePullRequestAutoMerge(t),
 		GranularRequestPullRequestReviewers(t),
 		GranularCreatePullRequestReview(t),
 		GranularSubmitPendingPullRequestReview(t),
 		GranularDeletePendingPullRequestReview(t),
 		GranularAddPullRequestReviewComment(t),
-		GranularResolveReviewThread(t),
+		GranularResolveReviewThread(t, opts...),
 		GranularUnresolveReviewThread(t),
 		GranularAddPullRequestReviewCommentReaction(t),
+		GranularRemovePullRequestReviewCommentReaction(t),
+		GranularHidePullRequestReviewComment(t),
+		GranularUnhidePullRequestReviewComment(t),
+		GranularHidePullRequestReview(t),
+		GranularUnhidePullRequestReview(t),
 	})
 }
 

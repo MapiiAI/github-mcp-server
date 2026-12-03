@@ -13,18 +13,18 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/github/github-mcp-server/internal/requeststate"
-	ghcontext "github.com/github/github-mcp-server/pkg/context"
-	"github.com/github/github-mcp-server/pkg/github"
-	"github.com/github/github-mcp-server/pkg/http/middleware"
-	"github.com/github/github-mcp-server/pkg/http/oauth"
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/lockdown"
-	"github.com/github/github-mcp-server/pkg/observability"
-	"github.com/github/github-mcp-server/pkg/observability/metrics"
-	"github.com/github/github-mcp-server/pkg/scopes"
-	"github.com/github/github-mcp-server/pkg/translations"
-	"github.com/github/github-mcp-server/pkg/utils"
+	"github.com/github/github-mcp-server/v2/internal/requeststate"
+	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
+	"github.com/github/github-mcp-server/v2/pkg/github"
+	"github.com/github/github-mcp-server/v2/pkg/http/middleware"
+	"github.com/github/github-mcp-server/v2/pkg/http/oauth"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/lockdown"
+	"github.com/github/github-mcp-server/v2/pkg/observability"
+	"github.com/github/github-mcp-server/v2/pkg/observability/metrics"
+	"github.com/github/github-mcp-server/v2/pkg/scopes"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -120,6 +120,7 @@ type ServerConfig struct {
 	MaxRequestBodyBytes int64
 
 	disableDeleteRepository bool
+	disableDeleteAutomation bool
 }
 
 func RunHTTPServer(cfg ServerConfig) error {
@@ -204,28 +205,22 @@ func RunHTTPServer(cfg ServerConfig) error {
 		WithScopeFetcher(scopeFetcher),
 	}
 
-	r := chi.NewRouter()
 	handler := NewHTTPMcpHandler(ctx, &cfg, deps, t, logger, apiHost, append(serverOptions, WithFeatureChecker(featureChecker), WithOAuthConfig(oauthCfg))...)
 	oauthHandler, err := oauth.NewAuthHandler(oauthCfg, apiHost)
 	if err != nil {
 		return fmt.Errorf("failed to create OAuth handler: %w", err)
 	}
 
-	r.Group(func(r chi.Router) {
-		r.Use(middleware.SetCorsHeaders)
-
-		// Register Middleware First, needs to be before route registration
-		handler.RegisterMiddleware(r)
-
-		// Register MCP server routes
-		handler.RegisterRoutes(r)
-	})
+	r := newHTTPRouter(
+		func(r chi.Router) {
+			// Register Middleware First, needs to be before route registration
+			handler.RegisterMiddleware(r)
+			// Register MCP server routes
+			handler.RegisterRoutes(r)
+		},
+		oauthHandler.RegisterRoutes,
+	)
 	logger.Info("MCP endpoints registered", "baseURL", cfg.BaseURL)
-
-	r.Group(func(r chi.Router) {
-		// Register OAuth protected resource metadata endpoints
-		oauthHandler.RegisterRoutes(r)
-	})
 	logger.Info("OAuth protected resource endpoints registered", "baseURL", cfg.BaseURL)
 
 	addr := resolveListenAddress(cfg.ListenHost, cfg.Port)
@@ -259,6 +254,14 @@ func RunHTTPServer(cfg ServerConfig) error {
 	return nil
 }
 
+func newHTTPRouter(registerMCPRoutes, registerOAuthRoutes func(chi.Router)) chi.Router {
+	r := chi.NewRouter()
+	r.Use(middleware.SetCorsHeaders)
+	r.Group(registerMCPRoutes)
+	r.Group(registerOAuthRoutes)
+	return r
+}
+
 func newOAuthConfig(cfg ServerConfig) *oauth.Config {
 	return &oauth.Config{
 		BaseURL:             cfg.BaseURL,
@@ -281,7 +284,8 @@ func resolveListenAddress(host string, port int) string {
 func configureRequestState(cfg *ServerConfig, logger *slog.Logger) (github.RequestStateSealer, error) {
 	if cfg.MRTRStateKey == "" {
 		cfg.disableDeleteRepository = true
-		logger.Warn("delete_repository disabled: request-state encryption key is not configured", "environmentVariable", MRTRStateKeyEnv)
+		cfg.disableDeleteAutomation = true
+		logger.Warn("multi-round-trip mutation tools disabled: request-state encryption key is not configured", "environmentVariable", MRTRStateKeyEnv)
 		return nil, nil
 	}
 	sealer, err := requeststate.New(cfg.MRTRStateKey)
@@ -308,13 +312,13 @@ func initGlobalToolScopeMap(t translations.TranslationHelperFunc, hostType utils
 }
 
 // createHTTPFeatureChecker creates a feature checker that resolves static CLI
-// features plus per-request header features and insiders mode.
+// features plus per-request features and insiders mode.
 func createHTTPFeatureChecker(enabledFeatures []string, insidersMode bool) inventory.FeatureFlagChecker {
 	return func(ctx context.Context, flag string) (bool, error) {
-		headerFeatures := ghcontext.GetHeaderFeatures(ctx)
-		features := make([]string, 0, len(enabledFeatures)+len(headerFeatures))
+		requestFeatures := ghcontext.GetHeaderFeatures(ctx)
+		features := make([]string, 0, len(enabledFeatures)+len(requestFeatures))
 		features = append(features, enabledFeatures...)
-		features = append(features, headerFeatures...)
+		features = append(features, requestFeatures...)
 
 		effective := github.ResolveFeatureFlags(features, insidersMode || ghcontext.IsInsidersMode(ctx))
 		return effective[flag], nil

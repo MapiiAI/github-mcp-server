@@ -3,13 +3,15 @@ package errors
 import (
 	"context"
 	"fmt"
-	"github.com/google/go-github/v89/github"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-github/v92/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"net/http"
-	"testing"
-	"time"
 )
 
 func TestGitHubErrorContext(t *testing.T) {
@@ -689,6 +691,34 @@ func TestNewGitHubAPIErrorResponse_RateLimits(t *testing.T) {
 }
 
 func TestNewGitHubAPIErrorResponse_ValidationMessages(t *testing.T) {
+	t.Run("large validation error lists are formatted without preallocating from their length", func(t *testing.T) {
+		const errorCount = 1000
+		validationErrors := make([]github.Error, errorCount)
+		for i := range validationErrors {
+			validationErrors[i] = github.Error{
+				Resource: "Repository",
+				Field:    fmt.Sprintf("field-%d", i),
+				Code:     "invalid",
+			}
+		}
+
+		originalErr := &github.ErrorResponse{
+			Response: &http.Response{StatusCode: http.StatusUnprocessableEntity},
+			Message:  "Validation Failed",
+			Errors:   validationErrors,
+		}
+		result := NewGitHubAPIErrorResponse(
+			ContextWithGitHubErrors(context.Background()),
+			"API call failed",
+			nil,
+			originalErr,
+		)
+
+		text := requireErrorText(t, result)
+		assert.Equal(t, errorCount+1, len(strings.Split(text, "\n")))
+		assert.Contains(t, text, "Repository.field-999 (invalid)")
+	})
+
 	t.Run("ruleset ErrorResponse includes sanitized structured validation messages", func(t *testing.T) {
 		ctx := ContextWithGitHubErrors(context.Background())
 
@@ -703,13 +733,13 @@ func TestNewGitHubAPIErrorResponse_ValidationMessages(t *testing.T) {
 
 		originalErr := &github.ErrorResponse{
 			Response: response,
-			Message:  "Validation <script>secret-script</script>Failed\u202e",
+			Message:  "Validation <script>secret-script</script>Failed\u202e for AT&T",
 			Errors: []github.Error{
 				{
 					Resource: "GitRef",
 					Field:    "ref",
 					Code:     "custom",
-					Message:  "ref name does not match the required pattern 'feature/*'\u202e",
+					Message:  `ref name does not match the required pattern 'feature/*' or "release/*"` + "\u202e",
 				},
 			},
 			DocumentationURL: "https://docs.github.test/private?token=secret-doc-token",
@@ -724,7 +754,8 @@ func TestNewGitHubAPIErrorResponse_ValidationMessages(t *testing.T) {
 		)
 
 		text := requireErrorText(t, result)
-		assert.Equal(t, "failed to create branch: Validation Failed\nGitRef.ref (custom): ref name does not match the required pattern 'feature/*'", text)
+		assert.Equal(t, `failed to create branch: Validation Failed for AT&T
+GitRef.ref (custom): ref name does not match the required pattern 'feature/*' or "release/*"`, text)
 		assert.NotContains(t, text, "create ref")
 		assert.NotContains(t, text, "https://")
 		assert.NotContains(t, text, "secret-")
